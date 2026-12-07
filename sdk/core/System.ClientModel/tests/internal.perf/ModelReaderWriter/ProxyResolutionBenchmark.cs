@@ -8,6 +8,8 @@ using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Jobs;
 
+#pragma warning disable SCME0007 // Type is for evaluation purposes only and is subject to change or removal in future updates.
+
 namespace System.ClientModel.Tests.Internal.Perf;
 
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
@@ -30,16 +32,16 @@ public class ProxyResolutionBenchmark
     private static readonly DiscriminatorProxy[] s_declining = CreateDecliningProxies();
     private static readonly Action<ModelReaderWriterOptions>[] s_unrelated =
     [
-        o => o.Proxies.Add(UnrelatedModel<int>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<long>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<double>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<decimal>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<float>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<byte>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<short>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<bool>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<Guid>.Instance),
-        o => o.Proxies.Add(UnrelatedModel<DateTime>.Instance)
+        o => o.AddProxy(UnrelatedModel<int>.Instance),
+        o => o.AddProxy(UnrelatedModel<long>.Instance),
+        o => o.AddProxy(UnrelatedModel<double>.Instance),
+        o => o.AddProxy(UnrelatedModel<decimal>.Instance),
+        o => o.AddProxy(UnrelatedModel<float>.Instance),
+        o => o.AddProxy(UnrelatedModel<byte>.Instance),
+        o => o.AddProxy(UnrelatedModel<short>.Instance),
+        o => o.AddProxy(UnrelatedModel<bool>.Instance),
+        o => o.AddProxy(UnrelatedModel<Guid>.Instance),
+        o => o.AddProxy(UnrelatedModel<DateTime>.Instance)
     ];
 
     private BinaryData _data;
@@ -163,7 +165,7 @@ public class ProxyResolutionBenchmark
         JsonProxy proxy = calls == null ? s_proxy : new CountingJsonProxy(calls);
         if (scenario == Scenario.Direct)
         {
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             for (int i = 0; i < count - 1; i++)
                 s_unrelated[i](options);
         }
@@ -179,7 +181,7 @@ public class ProxyResolutionBenchmark
                 bool match = (scenario == Scenario.ConditionalFirst && i == 0) ||
                     (scenario == Scenario.ConditionalLast && i == count - 1);
                 DiscriminatorProxy candidate = match ? s_matching : s_declining[i];
-                options.Proxies.Add(calls == null ? candidate :
+                options.AddProxy(calls == null ? candidate :
                     new CountingDiscriminatorProxy(candidate.Discriminator, calls));
             }
         }
@@ -255,15 +257,15 @@ public class ProxyResolutionBenchmark
         }
     }
 
-    private class JsonProxy : ModelProxy<BenchmarkModel>, IJsonModel<BenchmarkModel>
+    private class JsonProxy : PersistableModelProxy<BenchmarkModel>
     {
         public override BenchmarkModel Create(BinaryData data, ModelReaderWriterOptions options) => BenchmarkModel.Deserialize(data);
-        public BenchmarkModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+        public override BenchmarkModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
         {
             using JsonDocument document = JsonDocument.ParseValue(ref reader);
             return BenchmarkModel.Deserialize(document.RootElement);
         }
-        public virtual void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+        public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             => ((BenchmarkModel)options.ProxiedModel).Serialize(writer);
         public override BinaryData Write(ModelReaderWriterOptions options) => throw new InvalidOperationException("Expected the JSON writer path.");
         public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
@@ -285,12 +287,11 @@ public class ProxyResolutionBenchmark
         }
     }
 
-    private sealed class UnrelatedModel<T> : ModelProxy<UnrelatedModel<T>>
+    private sealed class UnrelatedModel<T> : PersistableModelProxy<UnrelatedModel<T>>
     {
         public static readonly UnrelatedModel<T> Instance = new();
-        public override UnrelatedModel<T> Create(BinaryData data, ModelReaderWriterOptions options) => throw new InvalidOperationException("An unrelated proxy must not run.");
-        public override BinaryData Write(ModelReaderWriterOptions options) => throw new InvalidOperationException("An unrelated proxy must not run.");
-        public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
+        public override UnrelatedModel<T> Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options) => throw new InvalidOperationException("An unrelated proxy must not run.");
+        public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options) => throw new InvalidOperationException("An unrelated proxy must not run.");
     }
 
     public class BenchmarkModel : IJsonModel<BenchmarkModel>

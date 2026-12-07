@@ -8,13 +8,15 @@ using System.ClientModel.Primitives;
 using System.Collections.Generic;
 using System.Text.Json;
 
+#pragma warning disable SCME0007 // Type is for evaluation purposes only and is subject to change or removal in future updates.
+
 namespace System.ClientModel.Tests.Client.Models.ResourceManager.Resources
 {
     /// <summary>
     /// Overrides the default serialization and deserialization of <see cref="ProviderResourceType"/>.
     /// The only change is the property name "resourceType" to "resourceTypex".
     /// </summary>
-    public partial class ProviderResourceTypeProxy : ModelProxy<ProviderResourceType>, IJsonModel<ProviderResourceType>
+    public partial class ProviderResourceTypeProxy : PersistableModelProxy<ProviderResourceType>
     {
         internal static ProviderResourceType DeserializeProviderResourceType(JsonElement element, ModelReaderWriterOptions options = default)
         {
@@ -153,7 +155,7 @@ namespace System.ClientModel.Tests.Client.Models.ResourceManager.Resources
             return new ProviderResourceType(resourceType.Value, OptionalProperty.ToList(locations), OptionalProperty.ToList(locationMappings), OptionalProperty.ToList(aliases), OptionalProperty.ToList(apiVersions), defaultApiVersion.Value, OptionalProperty.ToList(zoneMappings), OptionalProperty.ToList(apiProfiles), capabilities.Value, OptionalProperty.ToDictionary(properties));
         }
 
-        void IJsonModel<ProviderResourceType>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options) => Serialize((ProviderResourceType)options.ProxiedModel!, writer, options);
+        public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options) => Serialize((ProviderResourceType)options.ProxiedModel!, writer, options);
 
         private void Serialize(ProviderResourceType model, Utf8JsonWriter writer, ModelReaderWriterOptions options)
         {
@@ -247,7 +249,7 @@ namespace System.ClientModel.Tests.Client.Models.ResourceManager.Resources
             writer.WriteEndObject();
         }
 
-        ProviderResourceType IJsonModel<ProviderResourceType>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+        public override ProviderResourceType Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
         {
             using var doc = JsonDocument.ParseValue(ref reader);
             return DeserializeProviderResourceType(doc.RootElement, options);

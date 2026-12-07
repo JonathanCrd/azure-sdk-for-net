@@ -14,7 +14,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         public void NestedWrite_PreservesOuterProxiedModel()
         {
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(new NestedWriteProxy());
+            options.AddProxy(new NestedWriteProxy());
 
             BinaryData result = ModelReaderWriter.Write(new PlainTextModel { Value = "outer" }, options);
 
@@ -31,8 +31,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var context = new NestedWriteContext();
             var outerProxy = new NestedNodeProxy("outer", childWrite, context);
             var innerProxy = new NestedNodeProxy("inner", childWrite, context);
-            options.Proxies.Add(outerProxy);
-            options.Proxies.Add(innerProxy);
+            options.AddProxy(outerProxy);
+            options.AddProxy(innerProxy);
             var model = new NestedNode { Name = "outer", Child = new NestedNode { Name = "inner" } };
 
             BinaryData result = ModelReaderWriter.Write(model, options, context);
@@ -48,19 +48,15 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             Assert.AreEqual(1, outerProxy.WriteCount);
             Assert.AreEqual(expectChildProxy ? 1 : 0, innerProxy.WriteCount);
             Assert.AreSame(options, outerProxy.ObservedOptions);
-            Assert.AreNotSame(options, outerProxy.WorkingOptions);
-            Assert.IsNull(options.ProxiedModel, "Writing must not mutate the caller's proxy execution state.");
+            Assert.AreSame(options, outerProxy.WriteOptions);
+            Assert.IsNull(options.ProxiedModel, "ProxiedModel must only be set while a proxy runs.");
+            Assert.AreSame(model, outerProxy.ProxiedModelAfterChild,
+                "After the child is written, ProxiedModel must return the outer proxy's model again.");
 
             if (expectChildProxy)
             {
                 Assert.AreSame(options, innerProxy.ObservedOptions);
-                Assert.AreSame(outerProxy.WorkingOptions, innerProxy.WorkingOptions);
-            }
-
-            if (childWrite == NestedChildWrite.ModelReaderWriter)
-            {
-                Assert.AreSame(model, outerProxy.ProxiedModelAfterChild,
-                    "A recursive ModelReaderWriter.Write must restore the outer proxy's original model.");
+                Assert.AreSame(options, innerProxy.WriteOptions);
             }
         }
 
@@ -69,7 +65,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new NestedReadProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             PlainTextModel? result = ModelReaderWriter.Read<PlainTextModel>(
                 BinaryData.FromString("{\"value\":\"outer\"}"), options);
@@ -77,6 +73,39 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             Assert.AreEqual("outer", result!.Value);
             Assert.IsNotNull(proxy.BeforeNestedRead);
             Assert.AreSame(proxy.BeforeNestedRead, proxy.AfterNestedRead);
+        }
+
+        [Test]
+        public void NestedRead_SameProxyReadsChildPayload()
+        {
+            var options = new ModelReaderWriterOptions("J");
+            options.AddProxy(new ChildReadProxy(reenter: false));
+
+            PlainTextModel? result = ModelReaderWriter.Read<PlainTextModel>(
+                BinaryData.FromString("{\"value\":\"outer\",\"child\":{\"value\":\"inner\"}}"), options);
+
+            Assert.AreEqual("outer/inner", result!.Value);
+        }
+
+        [Test]
+        public void NestedRead_ReenteringWithSamePayload_Throws()
+        {
+            var options = new ModelReaderWriterOptions("J");
+            options.AddProxy(new ChildReadProxy(reenter: true));
+
+            var exception = Assert.Throws<InvalidOperationException>(() => ModelReaderWriter.Read<PlainTextModel>(
+                BinaryData.FromString("{\"value\":\"outer\"}"), options));
+            StringAssert.Contains("reenter", exception!.Message);
+            Assert.IsNull(options.ProxiedModel);
+        }
+
+        [Test]
+        public void NestedWrite_FormatQueryForSameModel_DoesNotThrow()
+        {
+            var options = new ModelReaderWriterOptions("J");
+            options.AddProxy(new FormatQueryingProxy());
+
+            Assert.AreEqual("{\"format\":\"J\"}", ModelReaderWriter.Write(new PlainTextModel(), options).ToString());
         }
 
         public enum NestedChildWrite
@@ -121,14 +150,14 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
                 => throw new NotSupportedException();
         }
 
-        private sealed class NestedNodeProxy : ModelProxy<NestedNode>, IJsonModel<NestedNode>
+        private sealed class NestedNodeProxy : PersistableModelProxy<NestedNode>
         {
             private readonly string _name;
             private readonly NestedChildWrite _childWrite;
             private readonly ModelReaderWriterContext _context;
             internal ModelReaderWriterOptions? ObservedOptions { get; private set; }
             internal int WriteCount { get; private set; }
-            internal ModelReaderWriterOptions? WorkingOptions { get; private set; }
+            internal ModelReaderWriterOptions? WriteOptions { get; private set; }
             internal object? ProxiedModelAfterChild { get; private set; }
 
             internal NestedNodeProxy(string name, NestedChildWrite childWrite, ModelReaderWriterContext context)
@@ -149,11 +178,10 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
                 return true;
             }
 
-            void IJsonModel<NestedNode>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 WriteCount++;
-                WorkingOptions = options;
-                // ResolveProxy updates ProxiedModel; retain this node across streaming child writes.
+                WriteOptions = options;
                 var model = (NestedNode)options.ProxiedModel!;
                 writer.WriteStartObject();
                 writer.WriteString("writer"u8, $"{_name}-proxy");
@@ -190,38 +218,101 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
 
             public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
 
-            NestedNode IJsonModel<NestedNode>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override NestedNode Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
 
             public override NestedNode Create(BinaryData data, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
         }
 
-        private sealed class NestedReadProxy : ModelProxy<PlainTextModel>
+        private sealed class NestedReadProxy : PersistableModelProxy<PlainTextModel>
         {
             internal object? BeforeNestedRead { get; private set; }
             internal object? AfterNestedRead { get; private set; }
 
-            public override PlainTextModel Create(BinaryData data, ModelReaderWriterOptions options)
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
             {
                 BeforeNestedRead = options.ProxiedModel;
                 ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), options);
                 AfterNestedRead = options.ProxiedModel;
+                reader.Skip();
                 return new PlainTextModel { Value = "outer" };
             }
 
-            public override BinaryData Write(ModelReaderWriterOptions options)
-                => BinaryData.FromString("{}");
-
-            public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
         }
 
-        private sealed class NestedWriteProxy : ModelProxy<PlainTextModel>, IJsonModel<PlainTextModel>
+        /// <summary>
+        /// Reads a nested "child" payload through <see cref="ModelReaderWriter"/>, which selects this proxy again.
+        /// With <c>reenter</c>, it instead reads a copy of the payload it is reading.
+        /// </summary>
+        private sealed class ChildReadProxy : PersistableModelProxy<PlainTextModel>
         {
-            PlainTextModel IJsonModel<PlainTextModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            private readonly bool _reenter;
+            private int _depth;
+
+            internal ChildReadProxy(bool reenter) => _reenter = reenter;
+
+            public override PlainTextModel Create(BinaryData data, ModelReaderWriterOptions options)
+            {
+                if (++_depth > 25)
+                {
+                    Assert.Fail("The re-entry guard did not stop the recursion.");
+                }
+
+                try
+                {
+                    if (_reenter)
+                    {
+                        return ModelReaderWriter.Read<PlainTextModel>(BinaryData.FromString(data.ToString()), options)!;
+                    }
+
+                    using JsonDocument document = JsonDocument.Parse(data);
+                    string value = document.RootElement.GetProperty("value").GetString()!;
+                    if (document.RootElement.TryGetProperty("child", out JsonElement child))
+                    {
+                        value += "/" + ModelReaderWriter.Read<PlainTextModel>(BinaryData.FromString(child.GetRawText()), options)!.Value;
+                    }
+                    return new PlainTextModel { Value = value };
+                }
+                finally
+                {
+                    _depth--;
+                }
+            }
+
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
+
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
+        }
+
+        /// <summary>
+        /// Resolves the model it is writing to query its format, which doesn't write the model again.
+        /// </summary>
+        private sealed class FormatQueryingProxy : PersistableModelProxy<PlainTextModel>
+        {
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            {
+                var model = (PlainTextModel)options.ProxiedModel!;
+                string format = options.ResolveProxy((IPersistableModel<PlainTextModel>)model).GetFormatFromOptions(options);
+                writer.WriteStartObject();
+                writer.WriteString("format"u8, format);
+                writer.WriteEndObject();
+            }
+
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
+        }
+
+        private sealed class NestedWriteProxy : PersistableModelProxy<PlainTextModel>
+        {
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => new PlainTextModel();
 
-            void IJsonModel<PlainTextModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 ModelReaderWriter.Write(new SimpleModel(), options);
                 writer.WriteStartObject();

@@ -20,7 +20,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             using var barrier = new Barrier(2);
             var proxy = new ConcurrentReadProxy(barrier);
             var wireOptions = new ModelReaderWriterOptions("W");
-            wireOptions.Proxies.Add(proxy);
+            wireOptions.AddProxy(proxy);
 
             Task first = Task.Factory.StartNew(
                 () => ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), wireOptions),
@@ -32,10 +32,12 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
 
             var calls = proxy.Observed.ToArray();
             Assert.AreEqual(2, calls.Length);
-            Assert.AreNotSame(wireOptions, calls[0].Options);
-            Assert.AreNotSame(wireOptions, calls[1].Options);
-            Assert.AreNotSame(calls[0].Options, calls[1].Options);
+            Assert.AreSame(wireOptions, calls[0].Options);
+            Assert.AreSame(wireOptions, calls[1].Options);
+            Assert.IsNotNull(calls[0].Model);
+            Assert.IsNotNull(calls[1].Model);
             Assert.AreNotSame(calls[0].Model, calls[1].Model);
+            Assert.IsNull(wireOptions.ProxiedModel);
         }
 
         [Test]
@@ -44,7 +46,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             using var barrier = new Barrier(2);
             var proxy = new ConcurrentWriteProxy(barrier);
             var wireOptions = new ModelReaderWriterOptions("W");
-            wireOptions.Proxies.Add(proxy);
+            wireOptions.AddProxy(proxy);
 
             Task<string> first = Task.Factory.StartNew(
                 () => ModelReaderWriter.Write(new PlainTextModel { Value = "first" }, wireOptions).ToString(),
@@ -58,9 +60,9 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             Assert.AreEqual("{\"value\":\"second\"}", second.Result);
             var calls = proxy.Observed.ToArray();
             Assert.AreEqual(2, calls.Length);
-            Assert.AreNotSame(wireOptions, calls[0]);
-            Assert.AreNotSame(wireOptions, calls[1]);
-            Assert.AreNotSame(calls[0], calls[1]);
+            Assert.AreSame(wireOptions, calls[0]);
+            Assert.AreSame(wireOptions, calls[1]);
+            Assert.IsNull(wireOptions.ProxiedModel);
         }
 
         [Test]
@@ -69,12 +71,12 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             using var barrier = new Barrier(1);
             var proxy = new ConcurrentWriteProxy(barrier);
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             Assert.AreEqual("{\"value\":\"original\"}",
                 WriteBinaryContent(new PlainTextModel { Value = "original" }, options).ToString());
             Assert.IsNull(options.ProxiedModel);
-            Assert.AreNotSame(options, proxy.Observed.ToArray()[0]);
+            Assert.AreSame(options, proxy.Observed.ToArray()[0]);
         }
 
         [Test]
@@ -83,7 +85,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             using var barrier = new Barrier(2);
             var proxy = new ConcurrentWriteProxy(barrier);
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             Task<string> first = Task.Factory.StartNew(
                 () => WriteBinaryContent(new PlainTextModel { Value = "first" }, options).ToString(),
@@ -98,34 +100,33 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             Assert.IsNull(options.ProxiedModel);
             var calls = proxy.Observed.ToArray();
             Assert.AreEqual(2, calls.Length);
-            Assert.AreNotSame(options, calls[0]);
-            Assert.AreNotSame(options, calls[1]);
-            Assert.AreNotSame(calls[0], calls[1]);
+            Assert.AreSame(options, calls[0]);
+            Assert.AreSame(options, calls[1]);
         }
 
         [Test]
         public void BinaryContent_NestedDeferredBodiesDoNotShareProxyState()
         {
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(new DeferredBodiesParentProxy());
-            options.Proxies.Add(new ProxiedValueProxy());
+            options.AddProxy(new DeferredBodiesParentProxy());
+            options.AddProxy(new ProxiedValueProxy());
 
             string json = ModelReaderWriter.Write(new SimpleModel(), options).ToString();
 
             Assert.AreEqual("[{\"proxied\":\"first\"},{\"proxied\":\"second\"}]", json);
         }
 
-        // Forwards the received core-owned options to two BinaryContent instances and only
+        // Forwards the received options to two BinaryContent instances and only
         // serializes them after both exist.
-        private sealed class DeferredBodiesParentProxy : ModelProxy<SimpleModel>, IJsonModel<SimpleModel>
+        private sealed class DeferredBodiesParentProxy : PersistableModelProxy<SimpleModel>
         {
-            SimpleModel IJsonModel<SimpleModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override SimpleModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
 
             public override SimpleModel Create(BinaryData data, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
 
-            void IJsonModel<SimpleModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 using BinaryContent first = BinaryContent.Create(new PlainTextModel { Value = "first" }, options);
                 using BinaryContent second = BinaryContent.Create(new PlainTextModel { Value = "second" }, options);
@@ -144,15 +145,15 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
         }
 
-        private sealed class ProxiedValueProxy : ModelProxy<PlainTextModel>, IJsonModel<PlainTextModel>
+        private sealed class ProxiedValueProxy : PersistableModelProxy<PlainTextModel>
         {
-            PlainTextModel IJsonModel<PlainTextModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
 
             public override PlainTextModel Create(BinaryData data, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
 
-            void IJsonModel<PlainTextModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 writer.WriteStartObject();
                 writer.WriteString("proxied"u8, ((PlainTextModel)options.ProxiedModel!).Value);
@@ -165,20 +166,20 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
         }
 
-        private sealed class ConcurrentWriteProxy : ModelProxy<PlainTextModel>, IJsonModel<PlainTextModel>
+        private sealed class ConcurrentWriteProxy : PersistableModelProxy<PlainTextModel>
         {
             private readonly Barrier _barrier;
             internal ConcurrentBag<ModelReaderWriterOptions> Observed { get; } = new();
 
             internal ConcurrentWriteProxy(Barrier barrier) => _barrier = barrier;
 
-            PlainTextModel IJsonModel<PlainTextModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => new PlainTextModel();
 
             public override PlainTextModel Create(BinaryData data, ModelReaderWriterOptions options)
                 => new PlainTextModel();
 
-            void IJsonModel<PlainTextModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 if (!_barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
                 {
@@ -197,7 +198,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
         }
 
-        private sealed class ConcurrentReadProxy : ModelProxy<SimpleModel>
+        private sealed class ConcurrentReadProxy : PersistableModelProxy<SimpleModel>
         {
             private readonly Barrier _barrier;
             internal ConcurrentBag<(ModelReaderWriterOptions Options, object? Model)> Observed { get; } = new();
@@ -215,10 +216,11 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
                 return new SimpleModel();
             }
 
-            public override BinaryData Write(ModelReaderWriterOptions options)
-                => BinaryData.FromString("{}");
+            public override SimpleModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
 
-            public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+                => throw new NotSupportedException();
         }
     }
 }

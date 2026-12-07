@@ -63,7 +63,7 @@ namespace System.ClientModel.SourceGeneration.Tests
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingJsonModelProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             var result = ModelReaderWriter.Read<JsonModel>(BinaryData.FromString("{}"), options, BasicContext.Default);
 
@@ -78,7 +78,7 @@ namespace System.ClientModel.SourceGeneration.Tests
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingJsonModelProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             var data = ModelReaderWriter.Write(new JsonModel(), options, BasicContext.Default);
 
@@ -94,7 +94,7 @@ namespace System.ClientModel.SourceGeneration.Tests
             const string payload = "{\"kind\":\"extension\"}";
             var options = new ModelReaderWriterOptions("J");
             var proxy = new ExtendedBaseModelProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             BaseModel? single = ModelReaderWriter.Read<BaseModel>(BinaryData.FromString(payload), options, BasicContext.Default);
             List<BaseModel>? collection = ModelReaderWriter.Read<List<BaseModel>>(
@@ -125,7 +125,7 @@ namespace System.ClientModel.SourceGeneration.Tests
             const string payload = "{\"kind\":\"extension\",\"name\":\"ignored\"}";
             var options = new ModelReaderWriterOptions("J");
             var proxy = new ExtendedBaseModelProxy(modelYOnly: true);
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             ModelY? result = ModelReaderWriter.Read<ModelY>(BinaryData.FromString(payload), options, BasicContext.Default);
             BaseModel? registeredBase = ModelReaderWriter.Read<BaseModel>(BinaryData.FromString(payload), options, BasicContext.Default);
@@ -168,7 +168,7 @@ namespace System.ClientModel.SourceGeneration.Tests
             Assert.IsNull(options.ProxiedModel);
         }
 
-        private sealed class ExtendedBaseModelProxy : ModelProxy<BaseModel>, IJsonModel<BaseModel>
+        private sealed class ExtendedBaseModelProxy : PersistableModelProxy<BaseModel>
         {
             private readonly bool _modelYOnly;
 
@@ -189,15 +189,14 @@ namespace System.ClientModel.SourceGeneration.Tests
                 return doc.RootElement.TryGetProperty("kind", out JsonElement kind) && kind.GetString() == "extension";
             }
 
-            public override bool CanHandle(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override bool CanHandle(Utf8JsonReader reader, ModelReaderWriterOptions options)
             {
                 LastOptions = options;
-                Utf8JsonReader copy = reader;
-                using JsonDocument doc = JsonDocument.ParseValue(ref copy);
+                using JsonDocument doc = JsonDocument.ParseValue(ref reader);
                 return doc.RootElement.TryGetProperty("kind", out JsonElement kind) && kind.GetString() == "extension";
             }
 
-            BaseModel IJsonModel<BaseModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override BaseModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
             {
                 using JsonDocument doc = JsonDocument.ParseValue(ref reader);
                 return new ModelY { Name = "from-proxy" };
@@ -205,7 +204,7 @@ namespace System.ClientModel.SourceGeneration.Tests
 
             public override BaseModel Create(BinaryData data, ModelReaderWriterOptions options) => new ModelY { Name = "from-proxy" };
 
-            void IJsonModel<BaseModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "Y");
@@ -221,7 +220,7 @@ namespace System.ClientModel.SourceGeneration.Tests
         /// A conditional proxy over the generated-context model <see cref="JsonModel"/> that records the
         /// options passed to <c>CanHandle</c> so the AOT-safe entrypoints can be verified independently.
         /// </summary>
-        private class TrackingJsonModelProxy : ModelProxy<JsonModel>, IJsonModel<JsonModel>
+        private class TrackingJsonModelProxy : PersistableModelProxy<JsonModel>
         {
             public bool CanHandleCalled { get; private set; }
             public ModelReaderWriterOptions? LastOptions { get; private set; }
@@ -241,14 +240,14 @@ namespace System.ClientModel.SourceGeneration.Tests
                 return true;
             }
 
-            public override bool CanHandle(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override bool CanHandle(Utf8JsonReader reader, ModelReaderWriterOptions options)
             {
                 CanHandleCalled = true;
                 LastOptions = options;
                 return true;
             }
 
-            JsonModel IJsonModel<JsonModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override JsonModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
             {
                 CreateCalled = true;
                 using var doc = JsonDocument.ParseValue(ref reader);
@@ -263,7 +262,7 @@ namespace System.ClientModel.SourceGeneration.Tests
 
             public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
 
-            void IJsonModel<JsonModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
             {
                 writer.WriteStartObject();
                 writer.WriteEndObject();

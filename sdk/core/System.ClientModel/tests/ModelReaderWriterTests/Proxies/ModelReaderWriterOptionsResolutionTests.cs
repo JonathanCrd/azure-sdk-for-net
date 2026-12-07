@@ -16,27 +16,23 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         public void ResolveProxy_ReturnsFirstRegistered(bool json)
         {
             var options = new ModelReaderWriterOptions("J");
-            var proxy1 = new JsonModelProxy();
-            var proxy2 = new JsonModelProxy();
+            var proxy1 = new TrackingModel();
+            var proxy2 = new TrackingModel();
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
-            var model = new JsonModel();
-            object resolved = json
-                ? options.ResolveProxy<JsonModel>((IJsonModel<JsonModel>)model)
-                : options.ResolveProxy<JsonModel>((IPersistableModel<JsonModel>)model);
-            Assert.AreSame(proxy1, resolved);
-            Assert.AreSame(model, options.ProxiedModel);
-        }
+            var model = new SimpleModel();
+            IPersistableModel<SimpleModel> resolved = json
+                ? options.ResolveProxy<SimpleModel>((IJsonModel<SimpleModel>)model)
+                : options.ResolveProxy<SimpleModel>((IPersistableModel<SimpleModel>)model);
+            Assert.IsNull(options.ProxiedModel, "Resolving must not change the options.");
 
-        [Test]
-        public void TryGetProxy_NoProxies_ReturnsFalse()
-        {
-            var options = new ModelReaderWriterOptions("J");
-
-            Assert.IsFalse(options.TryGetProxy<JsonModel>(ReadOnlyMemory<byte>.Empty, out IPersistableModel<JsonModel>? proxy));
-            Assert.IsNull(proxy);
+            Assert.AreEqual("{}", resolved.Write(options).ToString());
+            Assert.IsTrue(proxy1.WriteWasCalled);
+            Assert.IsFalse(proxy2.WriteWasCalled);
+            Assert.AreSame(model, proxy1.CapturedProxiedModelOnWrite);
+            Assert.IsNull(options.ProxiedModel);
         }
 
         #region ResolveProxy write path with CanHandle declining
@@ -49,16 +45,18 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new SelectiveWriteProxy(canWrite: false);
             var proxy2 = new SelectiveWriteProxy(canWrite: true);
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
             var model = new SimpleModel();
-            object resolved = json
+            IPersistableModel<SimpleModel> resolved = json
                 ? options.ResolveProxy<SimpleModel>((IJsonModel<SimpleModel>)model)
                 : options.ResolveProxy<SimpleModel>((IPersistableModel<SimpleModel>)model);
+            resolved.Write(options);
 
-            Assert.AreSame(proxy2, resolved,
-                "ResolveProxy should skip proxy1 (CanHandle=false) and return proxy2.");
+            Assert.IsFalse(proxy1.WriteWasCalled, "ResolveProxy should skip proxy1 (CanHandle=false).");
+            Assert.IsTrue(proxy2.WriteWasCalled, "ResolveProxy should select proxy2.");
+            Assert.AreSame(model, proxy2.CapturedProxiedModelOnWrite);
         }
 
         [Test]
@@ -68,8 +66,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new SelectiveWriteProxy(canWrite: false);
             var proxy2 = new SelectiveWriteProxy(canWrite: false);
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
             var model = new SimpleModel();
             var resolved = options.ResolveProxy<SimpleModel>((IPersistableModel<SimpleModel>)model);
@@ -89,15 +87,13 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         }
 
         [Test]
-        public void ResolveProxy_JsonModelOfObject_SkipsProxyWithoutJsonModel()
+        public void ResolveProxy_JsonModelOfObject_UsesProxyForRuntimeType()
         {
             var options = new ModelReaderWriterOptions("J");
-            // The first proxy handles the model but is persistable-only (not IJsonModel),
-            // so the JSON write path must skip it instead of throwing.
-            var persistableOnly = new PersistableOnlyProxy();
-            var jsonProxy = new ChainProxy(handleRead: true);
-            options.Proxies.Add(persistableOnly);
-            options.Proxies.Add(jsonProxy);
+            // Serializers that only know the object contract, such as collection writers, still select the proxy
+            // registered for the model's runtime type.
+            var proxy = new ChainProxy(handleRead: true);
+            options.AddProxy(proxy);
 
             var model = new SimpleModel();
             var resolved = options.ResolveProxy((IJsonModel<object>)(object)model);
@@ -108,19 +104,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
                 resolved.Write(writer, options);
             }
             Assert.AreEqual("{}", BinaryData.FromBytes(stream.ToArray()).ToString());
-            Assert.IsTrue(jsonProxy.WriteWasCalled,
-                "ResolveProxy for IJsonModel<object> should skip the persistable-only proxy and write through the JSON proxy.");
-            Assert.AreSame(model, jsonProxy.CapturedProxiedModelOnWrite);
-        }
-
-        /// <summary>
-        /// A proxy that only supports the persistable (non-JSON) path.
-        /// </summary>
-        private class PersistableOnlyProxy : ModelProxy<SimpleModel>
-        {
-            public override SimpleModel Create(BinaryData data, ModelReaderWriterOptions options) => new SimpleModel();
-            public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
-            public override BinaryData Write(ModelReaderWriterOptions options) => BinaryData.FromString("{}");
+            Assert.IsTrue(proxy.WriteWasCalled);
+            Assert.AreSame(model, proxy.CapturedProxiedModelOnWrite);
         }
     }
 }

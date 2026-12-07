@@ -47,24 +47,11 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
 
         [TestCase("J")]
         [TestCase("W")]
-        public void Write_ClonesClientWireOptions(string format)
+        public void Write_ShouldBeSameIfProxied(string format)
         {
             var options = new ModelReaderWriterOptions(format);
             var proxy = new JsonModelProxy();
-            options.Proxies.Add(proxy);
-            var newOptions = new ModelReaderWriterOptions(options);
-            var model = new JsonModel();
-            PassThroughOptionsTracker.OptionsMap.Add(proxy, newOptions);
-            ModelReaderWriter.Write(model, newOptions);
-        }
-
-        [TestCase("J")]
-        [TestCase("W")]
-        public void Write_ShouldBeDifferentIfProxied(string format)
-        {
-            var options = new ModelReaderWriterOptions(format);
-            var proxy = new JsonModelProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             var model = new JsonModel();
             PassThroughOptionsTracker.OptionsMap.Add(proxy, options);
             ModelReaderWriter.Write(model, options);
@@ -87,23 +74,11 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
 
         [TestCase("J")]
         [TestCase("W")]
-        public void Read_ClonesClientWireOptions(string format)
+        public void Read_ShouldBeSameIfProxied(string format)
         {
             var options = new ModelReaderWriterOptions(format);
             var proxy = new JsonModelProxy();
-            options.Proxies.Add(proxy);
-            var newOptions = new ModelReaderWriterOptions(options);
-            PassThroughOptionsTracker.OptionsMap.Add(proxy, newOptions);
-            ModelReaderWriter.Read<JsonModel>(BinaryData.Empty, newOptions);
-        }
-
-        [TestCase("J")]
-        [TestCase("W")]
-        public void Read_ShouldBeDifferentIfProxied(string format)
-        {
-            var options = new ModelReaderWriterOptions(format);
-            var proxy = new JsonModelProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             PassThroughOptionsTracker.OptionsMap.Add(proxy, options);
             ModelReaderWriter.Read<JsonModel>(BinaryData.Empty, options);
         }
@@ -116,8 +91,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new JsonModelProxy();
             var proxy2 = new JsonModelProxy();
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
             PassThroughOptionsTracker.OptionsMap.Add(proxy1, options);
             ModelReaderWriter.Write(new JsonModel(), options);
@@ -131,8 +106,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new JsonModelProxy();
             var proxy2 = new JsonModelProxy();
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
             PassThroughOptionsTracker.OptionsMap.Add(proxy1, options);
             ModelReaderWriter.Read<JsonModel>(BinaryData.Empty, options);

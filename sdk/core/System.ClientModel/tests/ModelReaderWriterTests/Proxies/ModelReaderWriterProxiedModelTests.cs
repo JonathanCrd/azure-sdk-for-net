@@ -3,6 +3,7 @@
 
 using System.ClientModel.Primitives;
 using System.ClientModel.Tests.ModelReaderWriterTests.Proxies.Support;
+using System.Collections.Generic;
 using System.Text.Json;
 using NUnit.Framework;
 
@@ -15,7 +16,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingModel();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             var model = new SimpleModel();
             ModelReaderWriter.Write(model, options);
@@ -30,7 +31,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingModel();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             var model = new SimpleModel();
             var data = BinaryData.FromString("{}");
@@ -42,21 +43,19 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         }
 
         [Test]
-        public void ProxiedModel_IsSetToOriginalModel_DuringProxyCreateReader()
+        public void ProxiedModel_IsSetToRequestedTypeInstance_DuringProxyCreateReader()
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingModel();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
-            var model = new SimpleModel();
-            var jsonBytes = System.Text.Encoding.UTF8.GetBytes("{}");
-            var reader = new Utf8JsonReader(jsonBytes);
-            reader.Read();
-            options.ReadWithChain<SimpleModel>((IJsonModel<SimpleModel>)model, ref reader);
+            SimpleModel? result = JsonSerializer.Deserialize<SimpleModel>("{}", CreateSerializerOptions(options));
 
-            Assert.AreSame(model, proxy.CapturedProxiedModelOnReaderCreate,
-                "ProxiedModel must be set to the original model when proxy.Create(ref reader) is called " +
-                "via the reader-based ReadWithChain path.");
+            Assert.IsNotNull(result);
+            Assert.IsInstanceOf<SimpleModel>(proxy.CapturedProxiedModelOnReaderCreate,
+                "ProxiedModel must be set to an empty instance of the requested type when proxy.Create(ref reader) " +
+                "is called through JsonModelConverter.");
+            Assert.AreNotSame(result, proxy.CapturedProxiedModelOnReaderCreate);
         }
 
         [Test]
@@ -75,19 +74,19 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         }
 
         [Test]
-        public void ProxiedModel_IsStillSetAfterSuccessfulProxyRead()
+        public void ProxiedModel_IsClearedAfterProxyRead()
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingModel();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
             var model = new SimpleModel();
             var data = BinaryData.FromString("{}");
             options.ReadWithChain<SimpleModel>((IPersistableModel<SimpleModel>)model, data);
 
-            Assert.AreSame(model, options.ProxiedModel,
-                "ProxiedModel must remain set to the original model after a proxy successfully handles a read, " +
-                "because downstream code may still need to reference the original model.");
+            Assert.AreSame(model, proxy.CapturedProxiedModelOnBinaryCreate);
+            Assert.IsNull(options.ProxiedModel,
+                "ProxiedModel must only be set while the proxy runs, so no model is retained after the read.");
         }
 
         [Test]
@@ -97,8 +96,8 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new ChainProxy(handleRead: true);
             var proxy2 = new ChainProxy(handleRead: false);
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
             var model = new SimpleModel();
             var data = BinaryData.FromString("{}");
@@ -118,19 +117,15 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             var proxy1 = new ChainProxy(handleRead: true);
             var proxy2 = new ChainProxy(handleRead: false);
 
-            options.Proxies.Add(proxy1);
-            options.Proxies.Add(proxy2);
+            options.AddProxy(proxy1);
+            options.AddProxy(proxy2);
 
-            var model = new SimpleModel();
-            var jsonBytes = System.Text.Encoding.UTF8.GetBytes("{}");
-            var reader = new Utf8JsonReader(jsonBytes);
-            reader.Read();
-            options.ReadWithChain<SimpleModel>((IJsonModel<SimpleModel>)model, ref reader);
+            JsonSerializer.Deserialize<SimpleModel>("{}", CreateSerializerOptions(options));
 
             Assert.IsNull(proxy2.CapturedProxiedModelOnCreate,
                 "proxy2 was never reached because proxy1 handled — CapturedProxiedModelOnCreate must be null.");
-            Assert.AreSame(model, proxy1.CapturedProxiedModelOnCreate,
-                "ProxiedModel must be set to the original model when the proxy that handles the read " +
+            Assert.IsInstanceOf<SimpleModel>(proxy1.CapturedProxiedModelOnCreate,
+                "ProxiedModel must be set when the proxy that handles the read " +
                 "in the reader-based chain is called.");
         }
 
@@ -139,34 +134,21 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new TrackingModel();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
 
-            var json = "[{},{},{}]";
-            var jsonBytes = System.Text.Encoding.UTF8.GetBytes(json);
-            var reader = new Utf8JsonReader(jsonBytes);
-            reader.Read();
+            List<SimpleModel>? models = ModelReaderWriter.Read<List<SimpleModel>>(BinaryData.FromString("[{},{},{}]"), options);
 
-            int elementCount = 0;
-            while (reader.Read())
+            Assert.AreEqual(3, models!.Count, "Expected 3 elements to be read from the collection.");
+            Assert.AreEqual(3, proxy.ProxiedModelsOnReaderCreate.Count,
+                "The proxy must read each element of the collection.");
+            foreach (object? proxiedModel in proxy.ProxiedModelsOnReaderCreate)
             {
-                if (reader.TokenType == JsonTokenType.StartObject)
-                {
-                    var model = new SimpleModel();
-                    options.ReadWithChain<SimpleModel>((IJsonModel<SimpleModel>)model, ref reader);
-                    elementCount++;
-
-                    Assert.IsNotNull(proxy.CapturedProxiedModelOnReaderCreate,
-                        $"ProxiedModel must be set when reading element {elementCount} of a collection. " +
-                        "Each element must independently set ProxiedModel for the proxy.");
-                }
-                else if (reader.TokenType == JsonTokenType.EndArray)
-                {
-                    break;
-                }
+                Assert.IsInstanceOf<SimpleModel>(proxiedModel,
+                    "ProxiedModel must be set when reading each element of a collection.");
             }
-
-            Assert.AreEqual(3, elementCount,
-                "Expected 3 elements to be read from the collection.");
         }
+
+        private static JsonSerializerOptions CreateSerializerOptions(ModelReaderWriterOptions options)
+            => new() { Converters = { new JsonModelConverter(options) } };
     }
 }

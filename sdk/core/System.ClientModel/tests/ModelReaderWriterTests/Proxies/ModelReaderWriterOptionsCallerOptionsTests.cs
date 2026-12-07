@@ -3,6 +3,8 @@
 
 using System.ClientModel.Primitives;
 using System.ClientModel.Tests.ModelReaderWriterTests.Proxies.Support;
+using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using NUnit.Framework;
 using static System.ClientModel.Tests.ModelReaderWriterTests.Proxies.Support.BinaryContentHelper;
@@ -36,17 +38,16 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         [TestCase(EntryPoint.ResolveProxy)]
         [TestCase(EntryPoint.ResolveJsonProxy)]
         [TestCase(EntryPoint.NestedWrite)]
-        public void CanHandle_ReceivesCallerOptions(EntryPoint entryPoint)
+        public void Proxy_ReceivesCallerOptions(EntryPoint entryPoint)
         {
             var options = new ModelReaderWriterOptions("J");
             var proxy = new OptionsTrackingProxy();
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             var model = new SimpleModel();
             var serializerOptions = new JsonSerializerOptions
             {
                 Converters = { new JsonModelConverter(options) }
             };
-            bool resolvesOnCallerOptions = false;
 
             switch (entryPoint)
             {
@@ -76,31 +77,33 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
                     break;
                 case EntryPoint.ResolveProxy:
                     IPersistableModel<SimpleModel> resolved = options.ResolveProxy((IPersistableModel<SimpleModel>)model);
-                    Assert.AreSame(proxy, resolved);
+                    Assert.IsNull(options.ProxiedModel, "Resolving must not change the caller's options.");
                     Assert.AreEqual("{}", resolved.Write(options).ToString());
                     Assert.AreSame(model, proxy.CapturedProxiedModelOnWrite);
-                    resolvesOnCallerOptions = true;
                     break;
                 case EntryPoint.ResolveJsonProxy:
-                    Assert.AreSame(proxy, options.ResolveProxy((IJsonModel<SimpleModel>)model));
-                    resolvesOnCallerOptions = true;
-                    break;
+                    {
+                        IJsonModel<SimpleModel> resolvedJson = options.ResolveProxy((IJsonModel<SimpleModel>)model);
+                        Assert.IsNull(options.ProxiedModel, "Resolving must not change the caller's options.");
+                        using var stream = new MemoryStream();
+                        using (var writer = new Utf8JsonWriter(stream))
+                        {
+                            resolvedJson.Write(writer, options);
+                        }
+                        Assert.AreEqual("{}", BinaryData.FromBytes(stream.ToArray()).ToString());
+                        Assert.AreSame(model, proxy.CapturedProxiedModelOnWrite);
+                        break;
+                    }
                 case EntryPoint.NestedWrite:
-                    options.Proxies.Add(new NestedWriteParentProxy(model));
+                    options.AddProxy(new NestedWriteParentProxy(model));
                     Assert.AreEqual("{}", ModelReaderWriter.Write(new PlainTextModel(), options).ToString());
                     Assert.AreSame(model, proxy.CapturedProxiedModelOnWrite);
                     break;
             }
 
             Assert.AreSame(options, proxy.LastOptions);
-            if (resolvesOnCallerOptions)
-            {
-                Assert.AreSame(model, options.ProxiedModel);
-            }
-            else
-            {
-                Assert.IsNull(options.ProxiedModel, "Operations must not mutate the caller's proxy execution state.");
-            }
+            Assert.AreSame(options, proxy.CallbackOptions);
+            Assert.IsNull(options.ProxiedModel, "ProxiedModel must only be set while a proxy runs.");
         }
 
         [Test]
@@ -110,48 +113,77 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             // options type is preserved.
             var enabled = new FlaggedOptions(useProxy: true);
             var proxyEnabled = new OptionsAwareProxy();
-            enabled.Proxies.Add(proxyEnabled);
+            enabled.AddProxy(proxyEnabled);
             Assert.IsNotNull(ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), enabled));
             Assert.IsTrue(proxyEnabled.CreateWasCalled, "Proxy should handle when the options flag is on.");
 
             var disabled = new FlaggedOptions(useProxy: false);
             var proxyDisabled = new OptionsAwareProxy();
-            disabled.Proxies.Add(proxyDisabled);
+            disabled.AddProxy(proxyDisabled);
             Assert.IsNotNull(ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), disabled));
             Assert.IsFalse(proxyDisabled.CreateWasCalled, "Proxy should decline when the options flag is off.");
         }
 
-        [Test]
-        public void CopiedRegistrations_AreIndependent()
+        public enum SerializerEntryPoint
         {
-            var original = new ModelReaderWriterOptions("J");
-            var proxy = new OptionsTrackingProxy();
-            original.Proxies.Add(proxy);
-            var copy = new FlaggedOptions(useProxy: true, format: "W");
-            foreach (ModelProxy registered in original.Proxies)
+            ModelReaderWriterWrite,
+            ModelReaderWriterRead,
+            BinaryContent,
+            JsonModelConverterWrite,
+            JsonModelConverterRead,
+            CollectionWrite,
+            CollectionRead
+        }
+
+        [TestCase(SerializerEntryPoint.ModelReaderWriterWrite)]
+        [TestCase(SerializerEntryPoint.ModelReaderWriterRead)]
+        [TestCase(SerializerEntryPoint.BinaryContent)]
+        [TestCase(SerializerEntryPoint.JsonModelConverterWrite)]
+        [TestCase(SerializerEntryPoint.JsonModelConverterRead)]
+        [TestCase(SerializerEntryPoint.CollectionWrite)]
+        [TestCase(SerializerEntryPoint.CollectionRead)]
+        public void ModelSerializer_ReceivesDerivedCallerOptions_WhenProxiesAreRegistered(SerializerEntryPoint entryPoint)
+        {
+            // Registering a proxy for another model type must not change the options a model's own serializer receives.
+            var options = new FlaggedOptions(useProxy: true);
+            options.AddProxy(new TrackingModel());
+            var model = new OptionsRecordingModel();
+            var serializerOptions = new JsonSerializerOptions
             {
-                copy.Proxies.Add(registered);
+                Converters = { new JsonModelConverter(options) }
+            };
+
+            ModelReaderWriterOptions? received = null;
+            switch (entryPoint)
+            {
+                case SerializerEntryPoint.ModelReaderWriterWrite:
+                    ModelReaderWriter.Write(model, options);
+                    received = model.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.ModelReaderWriterRead:
+                    received = ModelReaderWriter.Read<OptionsRecordingModel>(BinaryData.FromString("{}"), options)!.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.BinaryContent:
+                    WriteBinaryContent(model, options);
+                    received = model.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.JsonModelConverterWrite:
+                    JsonSerializer.Serialize(model, serializerOptions);
+                    received = model.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.JsonModelConverterRead:
+                    received = JsonSerializer.Deserialize<OptionsRecordingModel>("{}", serializerOptions)!.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.CollectionWrite:
+                    ModelReaderWriter.Write(new List<OptionsRecordingModel> { model }, options);
+                    received = model.ReceivedOptions;
+                    break;
+                case SerializerEntryPoint.CollectionRead:
+                    received = ModelReaderWriter.Read<List<OptionsRecordingModel>>(BinaryData.FromString("[{}]"), options)![0].ReceivedOptions;
+                    break;
             }
-            var inserted = new OptionsTrackingProxy();
-            original.Proxies.Insert(0, inserted);
 
-            Assert.AreNotSame(original.Proxies, copy.Proxies);
-            Assert.That(copy.Proxies, Is.EqualTo(new ModelProxy[] { proxy }));
-            Assert.That(original.Proxies, Is.EqualTo(new ModelProxy[] { inserted, proxy }));
-
-            Assert.IsNotNull(ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), copy));
-            Assert.IsTrue(proxy.CreateWasCalled);
-            Assert.IsFalse(inserted.CreateWasCalled);
-            Assert.AreSame(copy, proxy.LastOptions);
-            Assert.AreEqual("W", proxy.LastOptions!.Format);
-
-            Assert.IsNotNull(ModelReaderWriter.Read<SimpleModel>(BinaryData.FromString("{}"), original));
-            Assert.IsTrue(inserted.CreateWasCalled);
-
-            var model = new SimpleModel();
-            Assert.AreSame(proxy, copy.ResolveProxy((IJsonModel<SimpleModel>)model));
-            Assert.AreSame(model, copy.ProxiedModel);
-            Assert.IsNull(original.ProxiedModel);
+            Assert.AreSame(options, received);
         }
 
         private sealed class OptionsTrackingProxy : TrackingModel
@@ -164,7 +196,7 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             public override bool CanHandle(ReadOnlyMemory<byte> data, ModelReaderWriterOptions options)
                 => Observe(options);
 
-            public override bool CanHandle(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override bool CanHandle(Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => Observe(options);
 
             private bool Observe(ModelReaderWriterOptions options)
@@ -177,18 +209,17 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
         /// <summary>
         /// Writes a nested <see cref="SimpleModel"/> through <see cref="ModelReaderWriter"/> with the received options.
         /// </summary>
-        private sealed class NestedWriteParentProxy : ModelProxy<PlainTextModel>
+        private sealed class NestedWriteParentProxy : PersistableModelProxy<PlainTextModel>
         {
             private readonly SimpleModel _child;
 
             internal NestedWriteParentProxy(SimpleModel child) => _child = child;
 
-            public override BinaryData Write(ModelReaderWriterOptions options) => ModelReaderWriter.Write(_child, options);
+            public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+                => writer.WriteRawValue(ModelReaderWriter.Write(_child, options).ToMemory().Span);
 
-            public override PlainTextModel Create(BinaryData data, ModelReaderWriterOptions options)
+            public override PlainTextModel Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => throw new NotSupportedException();
-
-            public override string GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
         }
 
         /// <summary>
@@ -208,8 +239,40 @@ namespace System.ClientModel.Tests.ModelReaderWriterTests.Proxies
             public override bool CanHandle(ReadOnlyMemory<byte> data, ModelReaderWriterOptions options)
                 => options is FlaggedOptions flagged && flagged.UseProxy;
 
-            public override bool CanHandle(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            public override bool CanHandle(Utf8JsonReader reader, ModelReaderWriterOptions options)
                 => options is FlaggedOptions flagged && flagged.UseProxy;
+        }
+
+        /// <summary>
+        /// Records the options its own serializer receives; no proxy is registered for it.
+        /// </summary>
+        private sealed class OptionsRecordingModel : IJsonModel<OptionsRecordingModel>
+        {
+            public ModelReaderWriterOptions? ReceivedOptions { get; private set; }
+
+            OptionsRecordingModel IJsonModel<OptionsRecordingModel>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+            {
+                using var doc = JsonDocument.ParseValue(ref reader);
+                return new OptionsRecordingModel { ReceivedOptions = options };
+            }
+
+            OptionsRecordingModel IPersistableModel<OptionsRecordingModel>.Create(BinaryData data, ModelReaderWriterOptions options)
+                => new OptionsRecordingModel { ReceivedOptions = options };
+
+            string IPersistableModel<OptionsRecordingModel>.GetFormatFromOptions(ModelReaderWriterOptions options) => "J";
+
+            void IJsonModel<OptionsRecordingModel>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+            {
+                ReceivedOptions = options;
+                writer.WriteStartObject();
+                writer.WriteEndObject();
+            }
+
+            BinaryData IPersistableModel<OptionsRecordingModel>.Write(ModelReaderWriterOptions options)
+            {
+                ReceivedOptions = options;
+                return BinaryData.FromString("{}");
+            }
         }
     }
 }
