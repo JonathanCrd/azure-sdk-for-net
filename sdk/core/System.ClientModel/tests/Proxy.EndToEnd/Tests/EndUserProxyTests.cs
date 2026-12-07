@@ -91,7 +91,7 @@ namespace Proxy.EndToEnd.Tests
         {
             var proxy = new RecordingResponseToolProxy(new AzureSearchToolProxy());
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             var tool = new AzureSearchTool("docs");
 
             // The proxy is registered for ResponseTool, and matching uses the model's runtime type, so the same
@@ -133,7 +133,7 @@ namespace Proxy.EndToEnd.Tests
         {
             var proxy = new RecordingResponseToolProxy(new AzureSearchToolProxy());
             var options = new ModelReaderWriterOptions("J");
-            options.Proxies.Add(proxy);
+            options.AddProxy(proxy);
             var bing = new BingGroundingTool("en-US");
 
             Assert.That(new AzureSearchToolProxy().CanHandle(bing, options), Is.False);

@@ -27,7 +27,7 @@ namespace FoundryLikeB
                 throw new ArgumentNullException(nameof(options));
             }
 
-            options.ModelProxies.Add(new BingGroundingToolProxy());
+            options.AddProxy(new BingGroundingToolProxy());
         }
 
         /// <summary>
@@ -41,7 +41,7 @@ namespace FoundryLikeB
                 throw new ArgumentNullException(nameof(options));
             }
 
-            options.ModelProxies.Add(new BingGroundingToolProxy());
+            options.AddProxy(new BingGroundingToolProxy());
         }
 
         /// <summary>Registers all serialization proxies supplied by this library for direct <see cref="ModelReaderWriter"/> use.</summary>
@@ -52,7 +52,7 @@ namespace FoundryLikeB
                 throw new ArgumentNullException(nameof(options));
             }
 
-            options.Proxies.Add(new BingGroundingToolProxy());
+            options.AddProxy(new BingGroundingToolProxy());
         }
     }
 }

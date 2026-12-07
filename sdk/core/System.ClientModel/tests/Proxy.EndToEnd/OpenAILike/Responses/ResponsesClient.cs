@@ -11,11 +11,13 @@ using System.Threading.Tasks;
 namespace OpenAILike.Responses
 {
     /// <summary>
-    /// Mock responses client shaped like a generated client. At construction it copies the proxies registered in
-    /// <see cref="ClientPipelineOptions.ModelProxies"/> on its <see cref="ResponsesClientOptions"/> into the
+    /// Mock responses client shaped like a generated client. At construction it creates the
     /// <see cref="ModelReaderWriterOptions"/> it uses to write request bodies and to read responses, including the
-    /// nested <see cref="ResponseTool"/> values inside a <see cref="ResponseResult"/>. A proxy registered on the client
-    /// options therefore takes over those reads and writes without the client knowing about it.
+    /// nested <see cref="ResponseTool"/> values inside a <see cref="ResponseResult"/>, from the proxies added to its
+    /// <see cref="ResponsesClientOptions"/>, by calling
+    /// <see cref="ClientPipelineOptions.TryCreateModelReaderWriterOptions(string, out ModelReaderWriterOptions?)"/>. A
+    /// proxy added to the client options with <see cref="ClientPipelineOptions.AddProxy{T}(PersistableModelProxy{T})"/>
+    /// therefore takes over those reads and writes without the client knowing about it.
     /// </summary>
     public class ResponsesClient
     {
@@ -34,7 +36,9 @@ namespace OpenAILike.Responses
 
             options ??= new ResponsesClientOptions();
             _endpoint = s_defaultEndpoint;
-            _wireOptions = WireOptions.Create(options);
+            _wireOptions = options.TryCreateModelReaderWriterOptions("J", out ModelReaderWriterOptions? created)
+                ? created
+                : ModelReaderWriterOptions.Json;
             _pipeline = ClientPipeline.Create(
                 options,
                 perCallPolicies: ReadOnlySpan<PipelinePolicy>.Empty,

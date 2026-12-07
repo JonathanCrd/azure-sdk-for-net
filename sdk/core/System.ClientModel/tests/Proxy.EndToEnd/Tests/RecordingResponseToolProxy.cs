@@ -10,17 +10,19 @@ using OpenAILike.Responses;
 namespace Proxy.EndToEnd.Tests
 {
     /// <summary>
-    /// Test-only decorator that forwards every call to a library proxy and counts the reads and writes the library
-    /// proxy performed. Selection stays with the wrapped proxy's <c>CanHandle</c> methods, so the counts show which
-    /// models and payloads that proxy actually took over.
+    /// Test-only decorator that forwards the <c>CanHandle</c> checks and the JSON reads and writes to a library proxy and
+    /// counts the reads and writes the library proxy performed. The base class reads and writes
+    /// <see cref="BinaryData"/> through the JSON members, so every read and write is counted once. Selection stays with
+    /// the wrapped proxy's <c>CanHandle</c> methods, so the counts show which models and payloads that proxy actually
+    /// took over.
     /// </summary>
-    internal sealed class RecordingResponseToolProxy : ModelProxy<ResponseTool>, IJsonModel<ResponseTool>
+    internal sealed class RecordingResponseToolProxy : PersistableModelProxy<ResponseTool>
     {
-        private readonly ModelProxy<ResponseTool> _inner;
+        private readonly PersistableModelProxy<ResponseTool> _inner;
         private int _reads;
         private int _writes;
 
-        public RecordingResponseToolProxy(ModelProxy<ResponseTool> inner)
+        public RecordingResponseToolProxy(PersistableModelProxy<ResponseTool> inner)
         {
             _inner = inner;
         }
@@ -35,34 +37,19 @@ namespace Proxy.EndToEnd.Tests
         public override bool CanHandle(ReadOnlyMemory<byte> data, ModelReaderWriterOptions options)
             => _inner.CanHandle(data, options);
 
-        public override bool CanHandle(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
-            => _inner.CanHandle(ref reader, options);
+        public override bool CanHandle(Utf8JsonReader reader, ModelReaderWriterOptions options)
+            => _inner.CanHandle(reader, options);
 
-        void IJsonModel<ResponseTool>.Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
+        public override void Write(Utf8JsonWriter writer, ModelReaderWriterOptions options)
         {
             Interlocked.Increment(ref _writes);
-            ((IJsonModel<ResponseTool>)_inner).Write(writer, options);
+            _inner.Write(writer, options);
         }
 
-        ResponseTool? IJsonModel<ResponseTool>.Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
+        public override ResponseTool Create(ref Utf8JsonReader reader, ModelReaderWriterOptions options)
         {
             Interlocked.Increment(ref _reads);
-            return ((IJsonModel<ResponseTool>)_inner).Create(ref reader, options);
+            return _inner.Create(ref reader, options);
         }
-
-        public override BinaryData Write(ModelReaderWriterOptions options)
-        {
-            Interlocked.Increment(ref _writes);
-            return _inner.Write(options);
-        }
-
-        public override ResponseTool Create(BinaryData data, ModelReaderWriterOptions options)
-        {
-            Interlocked.Increment(ref _reads);
-            return _inner.Create(data, options);
-        }
-
-        public override string GetFormatFromOptions(ModelReaderWriterOptions options)
-            => _inner.GetFormatFromOptions(options);
     }
 }

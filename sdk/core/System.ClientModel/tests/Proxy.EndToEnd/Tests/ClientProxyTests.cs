@@ -126,9 +126,9 @@ namespace Proxy.EndToEnd.Tests
             var azureClient = new ResponsesClient(s_credential, azureOptions);
             var bingClient = new ResponsesClient(s_credential, bingOptions);
 
-            // Registrations cannot be added after a client was constructed, so they never reach that client.
+            // Proxies cannot be added after a client was constructed, so they never reach that client.
             Assert.Throws<InvalidOperationException>(
-                () => bingOptions.ModelProxies.Add(new AzureSearchToolProxy()));
+                () => bingOptions.AddProxy(new AzureSearchToolProxy()));
 
             ResponseTool azure = (await azureClient.GetResponseAsync("azure")).Value.Tools.Single();
             ResponseTool noAzure = (await bingClient.GetResponseAsync("other")).Value.Tools.Single();
@@ -170,8 +170,8 @@ namespace Proxy.EndToEnd.Tests
             var azure = new RecordingResponseToolProxy(new AzureSearchToolProxy());
             var bing = new RecordingResponseToolProxy(new BingGroundingToolProxy());
             var options = new ResponsesClientOptions { Transport = transport };
-            options.ModelProxies.Add(azure);
-            options.ModelProxies.Add(bing);
+            options.AddProxy(azure);
+            options.AddProxy(bing);
             var client = new ResponsesClient(s_credential, options);
             var request = new CreateResponseOptions("test-model", [ResponseItem.CreateUserMessageItem("hello")]);
             request.Tools.Add(new AzureSearchTool("request-docs"));

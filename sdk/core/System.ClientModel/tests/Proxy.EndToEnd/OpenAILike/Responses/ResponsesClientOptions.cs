@@ -6,8 +6,8 @@ using System.ClientModel.Primitives;
 namespace OpenAILike.Responses
 {
     /// <summary>
-    /// Options for <see cref="ResponsesClient"/>. Proxies are registered in
-    /// <see cref="ClientPipelineOptions.ModelProxies"/>.
+    /// Options for <see cref="ResponsesClient"/>. Proxies are added with
+    /// <see cref="ClientPipelineOptions.AddProxy{T}(PersistableModelProxy{T})"/>.
     /// </summary>
     public class ResponsesClientOptions : ClientPipelineOptions
     {

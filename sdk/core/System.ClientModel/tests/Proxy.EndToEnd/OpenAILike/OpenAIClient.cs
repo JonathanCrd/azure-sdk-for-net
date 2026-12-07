@@ -9,10 +9,10 @@ using OpenAILike.Responses;
 namespace OpenAILike
 {
     /// <summary>
-    /// Mock root client. At construction it copies the proxies registered in
-    /// <see cref="ClientPipelineOptions.ModelProxies"/> on its <see cref="OpenAIClientOptions"/> into
-    /// <see cref="ModelReaderWriterOptions"/> and hands the same pipeline and options to each subclient it creates,
-    /// the way a generated root client does.
+    /// Mock root client. At construction it creates the <see cref="ModelReaderWriterOptions"/> it uses on the wire
+    /// from the proxies added to its <see cref="OpenAIClientOptions"/>, by calling
+    /// <see cref="ClientPipelineOptions.TryCreateModelReaderWriterOptions(string, out ModelReaderWriterOptions?)"/>, and
+    /// hands the same pipeline and options to each subclient it creates, the way a generated root client does.
     /// </summary>
     public class OpenAIClient
     {
@@ -29,7 +29,9 @@ namespace OpenAILike
             }
 
             options ??= new OpenAIClientOptions();
-            _wireOptions = WireOptions.Create(options);
+            _wireOptions = options.TryCreateModelReaderWriterOptions("J", out ModelReaderWriterOptions? created)
+                ? created
+                : ModelReaderWriterOptions.Json;
             _pipeline = ClientPipeline.Create(
                 options,
                 perCallPolicies: ReadOnlySpan<PipelinePolicy>.Empty,

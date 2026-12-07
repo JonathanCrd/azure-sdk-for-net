@@ -20,9 +20,11 @@ using static Proxy.EndToEnd.Tests.ProxyTestPayloads;
 namespace Proxy.EndToEnd.Tests
 {
     /// <summary>
-    /// The registration snapshot a mock client takes from its options at construction, the null checks of the libraries'
-    /// provisional registration helpers, and concurrency isolation between requests and between clients. Registration
-    /// lifecycle on <see cref="ClientPipelineOptions"/> itself is covered by System.ClientModel.Tests.
+    /// The proxies a mock client takes from its options at construction through
+    /// <see cref="ClientPipelineOptions.TryCreateModelReaderWriterOptions(string, out ModelReaderWriterOptions?)"/>, the
+    /// null checks of the libraries' provisional registration helpers, and concurrency isolation between requests and
+    /// between clients. The behavior of <see cref="ClientPipelineOptions.AddProxy{T}(PersistableModelProxy{T})"/> on the
+    /// options themselves is covered by System.ClientModel.Tests.
     /// </summary>
     public class ClientOptionsProxyTests
     {
@@ -44,50 +46,62 @@ namespace Proxy.EndToEnd.Tests
         {
             var options = new ResponsesClientOptions
             {
-                Transport = new CannedResponseTransport(ResponseJson("bing_grounding", "market", "en-US"))
+                Transport = CannedResponseTransport.Sequence(
+                    ResponseJson("azure_search", "index_name", "docs"),
+                    ResponseJson("bing_grounding", "market", "en-US"))
             };
             options.AddAzureSerializationExtensions();
             var client = new ResponsesClient(s_credential, options);
 
-            // Constructing the client creates its pipeline, which freezes the options and their registrations.
-            Assert.That(options.ModelProxies.IsReadOnly, Is.True);
+            // Constructing the client creates its pipeline, which freezes the options, so proxies can't be added anymore.
             Assert.Throws<InvalidOperationException>(
-                () => options.ModelProxies.Add(new BingGroundingToolProxy()));
+                () => options.AddProxy(new BingGroundingToolProxy()));
             Assert.Throws<InvalidOperationException>(
                 () => options.AddBingSerializationExtensions());
-            Assert.That(options.ModelProxies, Has.Count.EqualTo(1));
-            Assert.That(options.ModelProxies[0], Is.InstanceOf<AzureSearchToolProxy>());
 
-            ResponseTool tool = (await client.GetResponseAsync("frozen")).Value.Tools.Single();
-            Assert.That(tool, Is.InstanceOf<UnknownResponseTool>());
+            // Only the proxy added before construction applies, so the Bing tool falls back to the base library.
+            ResponseTool azure = (await client.GetResponseAsync("azure")).Value.Tools.Single();
+            ResponseTool bing = (await client.GetResponseAsync("bing")).Value.Tools.Single();
+            Assert.That(azure, Is.InstanceOf<AzureSearchTool>());
+            Assert.That(bing, Is.InstanceOf<UnknownResponseTool>());
         }
 
         [Test]
-        public void AddingToModelProxiesAfterClientConstructionThrows()
+        public async Task AddingProxiesAfterClientConstructionThrows()
         {
-            var responsesOptions = new ResponsesClientOptions();
+            string response = "{\"id\":\"response-id\",\"model\":\"test-model\",\"tools\":["
+                + $"{AzureToolJson},{BingToolJson}]}}";
+            var responsesOptions = new ResponsesClientOptions { Transport = new CannedResponseTransport(response) };
             responsesOptions.AddAzureSerializationExtensions();
-            var openAIOptions = new OpenAIClientOptions();
+            var openAIOptions = new OpenAIClientOptions { Transport = new CannedResponseTransport(response) };
             openAIOptions.AddAzureSerializationExtensions();
-            var wrapperOptions = new ResponsesClientOptions();
+            var wrapperOptions = new ResponsesClientOptions { Transport = new CannedResponseTransport(response) };
             wrapperOptions.AddBingSerializationExtensions();
 
-            _ = new ResponsesClient(s_credential, responsesOptions);
-            _ = new OpenAIClient(s_credential, openAIOptions);
-            _ = new AzureResponsesClient(s_credential, wrapperOptions);
+            var responsesClient = new ResponsesClient(s_credential, responsesOptions);
+            var openAIClient = new OpenAIClient(s_credential, openAIOptions);
+            var wrapperClient = new AzureResponsesClient(s_credential, wrapperOptions);
 
             foreach (ClientPipelineOptions options in new ClientPipelineOptions[] { responsesOptions, openAIOptions, wrapperOptions })
             {
-                int count = options.ModelProxies.Count;
-                Assert.That(options.ModelProxies.IsReadOnly, Is.True);
-                Assert.Throws<InvalidOperationException>(() => options.ModelProxies.Add(new BingGroundingToolProxy()));
-                Assert.Throws<InvalidOperationException>(() => options.ModelProxies.Insert(0, new AzureSearchToolProxy()));
-                Assert.That(options.ModelProxies, Has.Count.EqualTo(count));
+                Assert.Throws<InvalidOperationException>(() => options.AddProxy(new BingGroundingToolProxy()));
+                Assert.Throws<InvalidOperationException>(() => options.AddProxy(new AzureSearchToolProxy()));
             }
 
             Assert.Throws<InvalidOperationException>(() => responsesOptions.AddBingSerializationExtensions());
             Assert.Throws<InvalidOperationException>(() => openAIOptions.AddBingSerializationExtensions());
             Assert.Throws<InvalidOperationException>(() => wrapperOptions.AddAzureSerializationExtensions());
+
+            // Each client applies only the proxies added before it was constructed, including the wrapper's own.
+            IList<ResponseTool> responsesTools = (await responsesClient.GetResponseAsync("responses")).Value.Tools;
+            IList<ResponseTool> openAITools = (await openAIClient.GetResponsesClient().GetResponseAsync("openai")).Value.Tools;
+            IList<ResponseTool> wrapperTools = (await wrapperClient.GetResponseAsync("wrapper")).Value.Tools;
+            Assert.That(responsesTools[0], Is.InstanceOf<AzureSearchTool>());
+            Assert.That(responsesTools[1], Is.InstanceOf<UnknownResponseTool>());
+            Assert.That(openAITools[0], Is.InstanceOf<AzureSearchTool>());
+            Assert.That(openAITools[1], Is.InstanceOf<UnknownResponseTool>());
+            Assert.That(wrapperTools[0], Is.InstanceOf<AzureSearchTool>());
+            Assert.That(wrapperTools[1], Is.InstanceOf<BingGroundingTool>());
         }
 
         [Test]
