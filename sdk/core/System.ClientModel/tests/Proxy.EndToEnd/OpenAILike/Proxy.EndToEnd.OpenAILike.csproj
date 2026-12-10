@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Mock "OpenAI-like" base library for end-to-end proxy tests. Mirrors a generated client library: a discriminated ResponseTool with an unknown fallback, client options types, and clients that create the ModelReaderWriterOptions they use on the wire from the proxies added to their options, with TryCreateModelReaderWriterOptions.</Description>
+    <TargetFrameworks>$(RequiredTargetFrameworks)</TargetFrameworks>
+    <IsTestSupportProject>true</IsTestSupportProject>
+    <Nullable>enable</Nullable>
+    <NoWarn>$(NoWarn);SCME0007</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\System.ClientModel.csproj" />
+    <ProjectReference Include="..\..\..\gen\System.ClientModel.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" SetTargetFramework="TargetFramework=netstandard2.0" />
+  </ItemGroup>
+
+</Project>
